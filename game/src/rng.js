@@ -1,49 +1,50 @@
-// Deterministic seeded RNG (mulberry32) + small helpers shared by the
-// game, the dossier-facing data checks and the local test suite.
-// Everything visual that looks "random" (confetti, wallpaper jitter,
-// endless-mode scene order) flows through here so a given seed always
-// renders the same frame — that is what makes the ?shot= screenshots
-// and the daily puzzle reproducible.
+// Deterministic seeded RNG (mulberry32) + small helpers.
+// Every diorama, endless round and daily seed flows through here so a
+// seed always rebuilds the exact same pair of panels — no Date.now or
+// Math.random anywhere in scene generation.
 
-export function mulberry32(seed) {
-  let a = seed >>> 0;
+export function makeRng(seed) {
+  let a = (seed >>> 0) || 1;
   return function next() {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-export function hashString(text) {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
+export function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
 }
 
-export function shuffled(items, rng) {
-  const out = items.slice();
+export function shuffle(rng, arr) {
+  const out = arr.slice();
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
+    [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
 }
 
-export function pick(items, rng) {
-  return items[Math.floor(rng() * items.length)];
+export function pick(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
+}
+
+export function range(rng, lo, hi) {
+  return lo + rng() * (hi - lo);
 }
 
 export function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function lerp(a, b, t) {
-  return a + (b - a) * t;
+// Daily seed: one seed for everyone on a given calendar day.
+export function dailySeed(date = new Date()) {
+  const key = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+  return hashString('season-swap:' + key);
 }

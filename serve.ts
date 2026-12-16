@@ -1,4 +1,4 @@
-// Tiny static server for playing CAT GOT IN locally (Node 22).
+// Tiny static server for playing SEASON SWAP locally (Node 22).
 //   node serve.ts            -> http://localhost:8080
 //   PORT=8123 node serve.ts  -> http://localhost:8123
 // Serves game/ only; no directory listing, no path escapes.
@@ -22,27 +22,17 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
-const server = createServer(async (req, res) => {
+createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
     let path = decodeURIComponent(url.pathname);
     if (path === '/') path = '/index.html';
     const file = normalize(join(root, path));
-    if (!file.startsWith(root)) {
-      res.writeHead(403).end('forbidden');
-      return;
-    }
+    if (!file.startsWith(root)) { res.writeHead(403).end('forbidden'); return; }
     const body = await readFile(file);
-    res.writeHead(200, {
-      'content-type': TYPES[extname(file)] || 'application/octet-stream',
-      'cache-control': 'no-store',
-    });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
     res.end(body);
   } catch {
-    res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
+    res.writeHead(404).end('not found');
   }
-});
-
-server.listen(port, () => {
-  console.log(`CAT GOT IN at http://localhost:${port}`);
-});
+}).listen(port, () => console.log(`SEASON SWAP at http://localhost:${port}`));

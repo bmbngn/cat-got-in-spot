@@ -1,197 +1,191 @@
-// CAT GOT IN — local test suite. Drives the pure engine headlessly:
-// scene/diff validity for all 12 rooms, difficulty selection, click
-// scoring + combo + penalties, hint, stars, campaign unlocks,
-// endless/daily determinism and blitz timing.
-//   node test.mjs        (exit 1 on any failure)
+// SEASON SWAP local test suite — scene validity, decor density,
+// mode/difficulty logic, scoring, combo, hints, seeded rounds.
+// Run: node test.mjs   (exit 1 on any failure)
 
-import { SCENES, MODES, DIFFICULTIES } from './game/src/scenes.js';
-import { PROP_NAMES } from './game/src/art.js';
+import assert from 'node:assert/strict';
+import { SCENES, SEASONS, TOTAL_DIFFS } from './game/src/scenes.js';
+import { PROP_KINDS } from './game/src/art.js';
 import {
-  createRun, clickAt, useHint, starsFor, accuracy, foundCount,
-  isComplete, campaignState, totalStars, endlessRoom, dailyRoom,
-  blitzTick, blitzBonus, selectDiffs, validateScenes,
-  BASE_POINTS, WRONG_PENALTY, HINT_COST, BLITZ_SECONDS,
+  MODES, DIFFICULTIES, createRound, applyClick, applyHint, diffAt,
+  starsFor, accuracy, seededRound, buildDecor,
 } from './game/src/engine.js';
-import { mulberry32, hashString, shuffled } from './game/src/rng.js';
+import { dailySeed } from './game/src/rng.js';
 
-let pass = 0, fail = 0;
-const failures = [];
-function check(name, cond) {
-  if (cond) pass++;
-  else { fail++; failures.push(name); }
-}
-function eq(name, a, b) { check(`${name} (${a} !== ${b})`, a === b); }
-
-// ---- catalogue shape ----
-eq('12 scenes', SCENES.length, 12);
-eq('6 modes', MODES.length, 6);
-eq('3 difficulties', DIFFICULTIES.length, 3);
-const problems = validateScenes(PROP_NAMES);
-check('validateScenes clean: ' + problems.join('; '), problems.length === 0);
-const totalDiffs = SCENES.reduce((s, x) => s + x.diffs.length, 0);
-check(`authored diffs >= 120 (got ${totalDiffs})`, totalDiffs >= 120);
-for (const scene of SCENES) {
-  check(`${scene.id} has decor`, scene.decor.length >= 4);
-  check(`${scene.id} palette set`, /^#/.test(scene.wall) && /^#/.test(scene.floor));
+let passed = 0;
+function check(name, fn) {
+  fn();
+  passed++;
+  console.log('ok -', name);
 }
 
-// ---- difficulty selection ----
-for (const scene of SCENES) {
-  for (const d of DIFFICULTIES) {
-    const sel = selectDiffs(scene, d.id, 1234);
-    eq(`${scene.id}/${d.id} count`, sel.length, Math.min(d.targets, scene.diffs.length));
-    check(`${scene.id}/${d.id} unique`, new Set(sel.map((x) => x.idx)).size === sel.length);
-    check(`${scene.id}/${d.id} all unfound`, sel.every((x) => !x.found));
+// ---- scene data validity ---------------------------------------------
+check('12 scenes, 132 authored diffs', () => {
+  assert.equal(SCENES.length, 12);
+  assert.equal(TOTAL_DIFFS, 132);
+  for (const s of SCENES) assert.equal(s.diffs.length, 11, s.name);
+});
+
+check('every diff is a real shape change with a label, in bounds', () => {
+  const kinds = new Set(PROP_KINDS);
+  for (const s of SCENES) {
+    assert.ok(SEASONS[s.from] && SEASONS[s.to] && s.from !== s.to, s.name);
+    const labels = new Set();
+    for (const d of s.diffs) {
+      assert.notEqual(d.a, d.b, `${s.name}: ${d.label}`);
+      assert.ok(kinds.has(d.a), `${s.name}: unknown kind ${d.a}`);
+      assert.ok(kinds.has(d.b), `${s.name}: unknown kind ${d.b}`);
+      assert.ok(d.x >= 8 && d.x <= 92 && d.y >= 14 && d.y <= 92, `${s.name}: ${d.label} out of bounds`);
+      assert.ok(d.s >= 0.9 && d.s <= 1.6, `${s.name}: ${d.label} scale`);
+      assert.ok(d.label.length > 12 && d.label.endsWith('!'), d.label);
+      assert.ok(!labels.has(d.label), `duplicate label ${d.label}`);
+      labels.add(d.label);
+    }
+    for (const k of s.decor) assert.ok(kinds.has(k), `${s.name}: decor ${k}`);
   }
-  // deterministic for a fixed seed, varies across seeds somewhere
-  const a = selectDiffs(scene, 'cat', 99).map((x) => x.idx).join(',');
-  const b = selectDiffs(scene, 'cat', 99).map((x) => x.idx).join(',');
-  eq(`${scene.id} selection deterministic`, a, b);
-}
-check('kitten picks big wrecks', (() => {
-  const sel = selectDiffs(SCENES[0], 'kitten', 5);
-  return sel.every((d) => d.r >= 7);
-})());
+});
 
-// ---- clicking, combo, penalties ----
-{
-  const run = createRun({ mode: 'classic', sceneId: 'living', difficulty: 'cat', seed: 1 });
-  eq('classic run diffs', run.diffs.length, 8);
-  const [d0, d1, d2] = run.diffs;
-  let r = clickAt(run, d0.x, d0.y, 1000);
-  check('hit registers', r.hit && r.points === BASE_POINTS && r.combo === 1);
-  r = clickAt(run, d1.x, d1.y, 3000);
-  check('combo x2 inside window', r.hit && r.combo === 2 && r.points === BASE_POINTS * 2);
-  r = clickAt(run, d2.x, d2.y, 3000 + 6001);
-  check('combo resets after window', r.hit && r.combo === 1);
-  eq('score so far', run.score, BASE_POINTS * (1 + 2 + 1));
-  const before = run.score;
-  r = clickAt(run, 2, 90, 20000);
-  check('wrong click penalised', !r.hit && r.penalty === WRONG_PENALTY);
-  eq('score after penalty', run.score, before - WRONG_PENALTY);
-  eq('wrong counted', run.wrong, 1);
-  eq('combo cleared by wrong', run.combo, 0);
-  // clicking an already-found diff is a wrong click, not a re-find
-  r = clickAt(run, d0.x, d0.y, 21000);
-  check('re-click found diff misses', !r.hit);
-  eq('found count stable', foundCount(run), 3);
-}
-{
-  const zen = createRun({ mode: 'zen', sceneId: 'garden', difficulty: 'kitten', seed: 3 });
-  const r = clickAt(zen, 2, 90, 0);
-  check('zen wrong click free', !r.hit && r.penalty === 0 && zen.score === 0);
-  const h = useHint(zen);
-  check('zen hint free', h && zen.score === 0 && zen.hintsUsed === 1);
-}
-{
-  const run = createRun({ mode: 'classic', sceneId: 'kitchen', difficulty: 'cat', seed: 7 });
-  run.score = 1000;
-  const h = useHint(run);
-  check('hint returns a diff', !!h && !h.found);
-  eq('hint cost', run.score, 1000 - HINT_COST);
-  check('hint picks biggest remaining',
-    h.r === Math.max(...run.diffs.filter((d) => !d.found).map((d) => d.r)));
-}
-// ---- completion, stars, accuracy ----
-for (const scene of SCENES) {
-  const run = createRun({ mode: 'campaign', sceneId: scene.id, difficulty: 'panther', seed: 42 });
-  let now = 0;
-  for (const d of run.diffs) { now += 1000; clickAt(run, d.x, d.y, now); }
-  check(`${scene.id} completable`, isComplete(run));
-  eq(`${scene.id} clean run stars`, starsFor(run), 3);
-  eq(`${scene.id} perfect accuracy`, accuracy(run), 1);
-  check(`${scene.id} combo chained`, run.bestCombo === run.diffs.length);
-}
-{
-  const run = createRun({ mode: 'classic', sceneId: 'living', difficulty: 'kitten', seed: 2 });
-  clickAt(run, 2, 90, 0); clickAt(run, 98, 90, 1);
-  let now = 100;
-  for (const d of run.diffs) { now += 100; clickAt(run, d.x, d.y, now); }
-  eq('two slips = 2 stars', starsFor(run), 2);
-  const run2 = createRun({ mode: 'classic', sceneId: 'living', difficulty: 'kitten', seed: 2 });
-  for (let i = 0; i < 5; i++) clickAt(run2, 2, 90, i);
-  now = 100;
-  for (const d of run2.diffs) { now += 100; clickAt(run2, d.x, d.y, now); }
-  eq('many slips = 1 star', starsFor(run2), 1);
-  check('accuracy below 1', accuracy(run2) < 1);
-  const partial = createRun({ mode: 'classic', sceneId: 'living', difficulty: 'kitten', seed: 2 });
-  eq('unfinished = 0 stars', starsFor(partial), 0);
-}
-// ---- campaign progression ----
-{
-  const fresh = campaignState({});
-  check('first room unlocked', fresh[0].unlocked);
-  check('second room locked fresh', !fresh[1].unlocked);
-  const prog = { living: 3, kitchen: 2 };
-  const st = campaignState(prog);
-  check('unlock chain', st[1].unlocked && st[2].unlocked && !st[3].unlocked);
-  eq('total stars', totalStars(prog), 5);
-  eq('max stars 36', SCENES.length * 3, 36);
-}
-// ---- endless + daily determinism ----
-{
-  const seqA = Array.from({ length: 30 }, (_, i) => endlessRoom(777, i).sceneId);
-  const seqB = Array.from({ length: 30 }, (_, i) => endlessRoom(777, i).sceneId);
-  eq('endless deterministic', seqA.join(','), seqB.join(','));
-  check('endless never repeats back-to-back',
-    seqA.every((id, i) => i === 0 || id !== seqA[i - 1]));
-  check('endless covers many rooms', new Set(seqA).size >= 8);
-  const d1 = dailyRoom('2026-12-16'), d2 = dailyRoom('2026-12-16');
-  eq('daily same day same room', d1.sceneId + d1.seed, d2.sceneId + d2.seed);
-  check('daily scene exists', SCENES.some((s) => s.id === d1.sceneId));
-  const days = new Set(Array.from({ length: 14 }, (_, i) =>
-    dailyRoom(`2026-12-${String(i + 1).padStart(2, '0')}`).sceneId));
-  check('daily varies across days', days.size >= 4);
-}
-// ---- blitz timing ----
-{
-  const run = createRun({ mode: 'blitz', sceneId: 'living', difficulty: 'cat', seed: 1 });
-  eq('blitz starts at 90', run.timeLeft, BLITZ_SECONDS);
-  check('tick not expired', blitzTick(run, 30) === false && run.timeLeft === 60);
-  const wrong = clickAt(run, 2, 90, 0);
-  eq('blitz wrong burns 5s (reported)', wrong.timePenalty, 5);
-  check('tick expires', blitzTick(run, 999) === true && run.timeLeft === 0);
-  run.timeLeft = 40;
-  blitzBonus(run);
-  eq('blitz bonus time', run.timeLeft, 60);
-  eq('blitz bonus points', run.score, 500); // wrong-click penalty floored at 0 first
-  eq('blitz rooms cleared', run.roomsCleared, 1);
-  const zen = createRun({ mode: 'zen', sceneId: 'living', difficulty: 'cat', seed: 1 });
-  check('zen has no timer', zen.timeLeft === null && blitzTick(zen, 10) === false);
-}
-// ---- rng sanity ----
-{
-  const a = mulberry32(9), b = mulberry32(9);
-  eq('rng deterministic', a(), b());
-  const rng = mulberry32(1);
-  let inRange = true;
-  for (let i = 0; i < 5000; i++) { const v = rng(); if (v < 0 || v >= 1) inRange = false; }
-  check('rng in [0,1)', inRange);
-  check('hash differs', hashString('living') !== hashString('kitchen'));
-  const sh = shuffled([1, 2, 3, 4, 5], mulberry32(3));
-  eq('shuffle is permutation', sh.slice().sort().join(','), '1,2,3,4,5');
-}
-// ---- simulated full games, every mode ----
-for (const mode of MODES) {
-  const run = createRun({ mode: mode.id, sceneId: 'market', difficulty: 'cat', seed: 11 });
-  const rng = mulberry32(5);
-  let now = 0, guard = 0;
-  while (!isComplete(run) && guard++ < 500) {
-    now += 700;
-    if (rng() < 0.75) {
-      const left = run.diffs.filter((d) => !d.found);
-      const d = left[Math.floor(rng() * left.length)];
-      clickAt(run, d.x, d.y, now);
-    } else {
-      clickAt(run, rng() * 100, rng() * 92, now);
+check('diffs are spaced apart (no overlapping hit circles)', () => {
+  for (const s of SCENES) {
+    for (let i = 0; i < s.diffs.length; i++) {
+      for (let j = i + 1; j < s.diffs.length; j++) {
+        const a = s.diffs[i], b = s.diffs[j];
+        const dist = Math.hypot(a.x - b.x, (a.y - b.y) * 1.12);
+        assert.ok(dist > 11, `${s.name}: ${a.label} vs ${b.label} dist ${dist.toFixed(1)}`);
+      }
     }
   }
-  check(`${mode.id} simulated game completes`, isComplete(run));
-  check(`${mode.id} score non-negative`, run.score >= 0);
-}
+});
 
-console.log(`\nCAT GOT IN tests: ${pass} passed, ${fail} failed`);
-if (fail) {
-  for (const f of failures) console.log('  FAIL: ' + f);
-  process.exit(1);
-}
+check('hero diff in every scene is big (scale >= 1.45)', () => {
+  for (const s of SCENES) {
+    assert.ok(Math.max(...s.diffs.map((d) => d.s)) >= 1.45, s.name);
+  }
+});
+
+// ---- decor diorama ----------------------------------------------------
+check('decor is dense (>= 52 props) and deterministic per seed', () => {
+  for (let i = 0; i < SCENES.length; i++) {
+    const a = buildDecor(SCENES[i], 42);
+    const b = buildDecor(SCENES[i], 42);
+    assert.ok(a.length >= 52, `${SCENES[i].name}: ${a.length} decor`);
+    assert.deepEqual(a, b);
+  }
+});
+
+check('decor keeps clear of diff centres', () => {
+  for (const s of SCENES) {
+    for (const p of buildDecor(s, 7)) {
+      for (const d of s.diffs) {
+        assert.ok(Math.hypot(d.x - p.x, (d.y - p.y) * 1.15) >= 11.4,
+          `${s.name}: decor on ${d.label}`);
+      }
+    }
+  }
+});
+
+// ---- modes & difficulties ---------------------------------------------
+check('6 modes, 3 difficulties', () => {
+  assert.equal(MODES.length, 6);
+  assert.deepEqual(DIFFICULTIES.map((d) => d.diffs), [5, 8, 99]);
+});
+
+check('difficulty picks the biggest diffs first', () => {
+  const sprout = createRound({ sceneIndex: 0, difficulty: 'sprout', seed: 1 });
+  const warden = createRound({ sceneIndex: 0, difficulty: 'warden', seed: 1 });
+  assert.equal(sprout.diffs.length, 5);
+  assert.equal(warden.diffs.length, 11);
+  const minSprout = Math.min(...sprout.diffs.map((d) => d.s));
+  const excluded = warden.diffs.filter((d) => !sprout.diffs.some((x) => x.id === d.id));
+  assert.ok(excluded.every((d) => d.s <= minSprout));
+  assert.ok(sprout.diffs.some((d) => d.label.includes('pumpkin')));
+});
+
+// ---- gameplay ----------------------------------------------------------
+check('clicking a diff finds it, combo chains, label is told', () => {
+  const r = createRound({ sceneIndex: 0, difficulty: 'warden', seed: 3 });
+  const hero = r.diffs.find((d) => d.label.includes('pumpkin'));
+  const res1 = applyClick(r, hero.x, hero.y, 1000);
+  assert.equal(res1.type, 'found');
+  assert.equal(res1.gained, 300);
+  assert.equal(r.lastLabel, 'The pumpkin became a snowman!');
+  const next = r.diffs.find((d) => !d.found);
+  const res2 = applyClick(r, next.x, next.y, 3000);
+  assert.equal(res2.combo, 2);
+  assert.equal(res2.gained, 600);
+  const third = r.diffs.find((d) => !d.found);
+  const res3 = applyClick(r, third.x, third.y, 3000 + 7000); // combo expired
+  assert.equal(res3.combo, 1);
+  assert.equal(res3.gained, 300);
+});
+
+check('wrong click penalises and breaks combo; zen does not', () => {
+  const r = createRound({ sceneIndex: 1, difficulty: 'warden', seed: 3, mode: 'classic' });
+  const d = r.diffs[0];
+  applyClick(r, d.x, d.y, 0);
+  const before = r.score;
+  const res = applyClick(r, 50, 8, 1000); // empty sky
+  assert.equal(res.type, 'wrong');
+  assert.equal(r.score, before - 150);
+  assert.equal(r.combo, 0);
+
+  const z = createRound({ sceneIndex: 1, difficulty: 'warden', seed: 3, mode: 'zen' });
+  applyClick(z, z.diffs[0].x, z.diffs[0].y, 0);
+  const zBefore = z.score;
+  applyClick(z, 50, 8, 1000);
+  assert.equal(z.score, zBefore);
+});
+
+check('clearing a round finishes it and awards stars', () => {
+  const r = createRound({ sceneIndex: 2, difficulty: 'sprout', seed: 5 });
+  let t = 0, last;
+  for (const d of r.diffs.slice()) { last = applyClick(r, d.x, d.y, t += 1000); }
+  assert.equal(last.cleared, true);
+  assert.ok(r.finishedAt !== null);
+  assert.equal(starsFor(r), 3);
+  assert.equal(accuracy(r), 1);
+  assert.equal(applyClick(r, 50, 50, t + 1000).type, 'ignored');
+});
+
+check('hint rings the biggest remaining diff and costs 200', () => {
+  const r = createRound({ sceneIndex: 0, difficulty: 'warden', seed: 1 });
+  applyClick(r, r.diffs[0].x, r.diffs[0].y, 0);
+  const before = r.score;
+  const target = applyHint(r);
+  assert.ok(target && !target.found);
+  const biggest = Math.max(...r.diffs.filter((d) => !d.found).map((d) => d.s));
+  assert.equal(target.s, biggest);
+  assert.equal(r.score, Math.max(0, before - 200));
+});
+
+check('diffAt respects found state', () => {
+  const r = createRound({ sceneIndex: 3, difficulty: 'warden', seed: 1 });
+  const d = r.diffs[0];
+  assert.equal(diffAt(r, d.x, d.y), d);
+  d.found = true;
+  assert.notEqual(diffAt(r, d.x, d.y), d);
+});
+
+check('seeded endless/daily rounds are reproducible', () => {
+  const a = seededRound(12345, 2, 'gardener', 'endless');
+  const b = seededRound(12345, 2, 'gardener', 'endless');
+  assert.equal(a.sceneIndex, b.sceneIndex);
+  assert.deepEqual(a.diffs.map((d) => d.id), b.diffs.map((d) => d.id));
+  assert.deepEqual(a.decor, b.decor);
+  assert.equal(dailySeed(new Date(2026, 11, 16)), dailySeed(new Date(2026, 11, 16)));
+  assert.notEqual(dailySeed(new Date(2026, 11, 16)), dailySeed(new Date(2026, 11, 17)));
+});
+
+check('every scene is clearable by clicking its diffs (bot playthrough)', () => {
+  for (let i = 0; i < SCENES.length; i++) {
+    const r = createRound({ sceneIndex: i, difficulty: 'warden', seed: 99 });
+    let t = 0;
+    for (const d of r.diffs.slice()) {
+      const res = applyClick(r, d.x, d.y, t += 800);
+      assert.equal(res.type, 'found', `${SCENES[i].name}: ${d.label}`);
+    }
+    assert.equal(r.foundCount, 11);
+    assert.ok(r.score > 0);
+  }
+});
+
+console.log(`\n${passed} tests passed`);

@@ -1,4 +1,4 @@
-// CAT GOT IN — entry program (Node 22, standard library only).
+// SEASON SWAP — entry program (Node 22, standard library only).
 //
 // The game is the static site in game/ (index.html + ES modules, all
 // art procedural canvas, no network). This program hands it in: it
@@ -29,9 +29,9 @@ if (existsSync(join(here, 'screenshots'))) {
   cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
 
-// The scorer's caps: text_max_bytes shapes the dossier bytes; the
-// rest refuse entries the scorer would refuse (over 4 screenshots,
-// one over 256 KiB, too many or too large game files, long paths).
+// The scorer's caps: text_max_bytes shapes the dossier bytes; the rest
+// refuse entries the scorer would refuse (over 4 screenshots, one over
+// 256 KiB, too many or too large game files, long paths).
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
